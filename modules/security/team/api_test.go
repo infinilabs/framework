@@ -88,12 +88,12 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 		{name: "no update permission", status: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			original := Team{Name: "original", Members: []string{"alice"}}
+			original := Team{Name: "original", Members: []MemberId{{MemberKindLogin, "alice"}}}
 			original.ID = strings.ReplaceAll(tc.name, " ", "-")
 			original.SetOwnerID("owner")
 			require.NoError(t, orm.Create(orm.NewContext().DirectAccess(), &original))
 			req := httptest.NewRequest(http.MethodPut, "/security/teams/"+original.ID, strings.NewReader(
-				`{"id":"spoofed","name":"updated","members":["bob"],"_system":{"owner_id":"spoofed"}}`))
+				`{"id":"spoofed","name":"updated","members":[{"kind":"login","value":"bob"}],"_system":{"owner_id":"spoofed"}}`))
 			user := &security.UserSessionInfo{
 				UserID:                 "delegate",
 				UserAssignedPermission: security.NewUserAssignedPermission(tc.permissions, nil),
@@ -111,7 +111,7 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 			require.Equal(t, "owner", stored.GetOwnerID())
 			if tc.status == http.StatusOK {
 				require.Equal(t, "updated", stored.Name)
-				require.Equal(t, []string{"bob"}, stored.Members)
+				require.Equal(t, []MemberId{{MemberKindLogin, "bob"}}, stored.Members)
 
 				ctx := orm.NewContextWithParent(req.Context()).DirectReadAccess()
 				stored.Name = "unauthorized ORM update"
