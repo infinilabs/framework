@@ -24,7 +24,7 @@ import (
 //
 // This is the framework-level login endpoint shared by all applications. It
 // works with any registered AuthenticationBackend (static, native, ...) via
-// security.ResolveUserByLogin, performs bcrypt password verification, and creates
+// security.GetUserByLogin, performs bcrypt password verification, and creates
 // a JWT session via security.AddUserToSession.
 //
 // Request (JSON):  {"login": "<username or email>", "password": "<password>"}
@@ -88,8 +88,8 @@ func Login(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	}
 
 	// Look up the account and its authentication provider.
-	provider, exists, account, err := security.ResolveUserByLogin(login)
-	if err != nil || !exists {
+	provider, account, err := security.GetUserByLogin(login)
+	if err != nil {
 		api.WriteError(w, "invalid login or password", http.StatusUnauthorized)
 		return
 	}

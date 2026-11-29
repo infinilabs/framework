@@ -79,8 +79,7 @@ func TestAccountLookup(t *testing.T) {
 			for i, p := range tc.providers {
 				RegisterAuthenticationProvider(fmt.Sprint(i), p)
 			}
-			provider, found, got, err := ResolveUserByLogin("alice")
-			require.Equal(t, tc.found, found)
+			provider, got, err := GetUserByLogin("alice")
 			if tc.found {
 				require.NoError(t, err)
 				require.Equal(t, "0", provider)
@@ -91,12 +90,6 @@ func TestAccountLookup(t *testing.T) {
 					require.ErrorIs(t, err, tc.want)
 				}
 				require.Empty(t, provider)
-				require.Nil(t, got)
-			}
-			found, got, err = GetUserByLogin("alice")
-			require.Equal(t, tc.found, found)
-			if !tc.found {
-				require.Error(t, err)
 				require.Nil(t, got)
 			}
 			for _, p := range tc.providers {

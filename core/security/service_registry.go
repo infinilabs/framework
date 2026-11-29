@@ -62,19 +62,9 @@ func GetUserByID(id string) (string, *UserAccount, error) {
 	return findAccount(id, true)
 }
 
-// ResolveUserByLogin finds an account and its authentication provider by login.
-func ResolveUserByLogin(login string) (string, bool, *UserAccount, error) {
-	provider, account, err := findAccount(login, false)
-	if err != nil {
-		return "", false, nil, err
-	}
-	return provider, true, account, nil
-}
-
-// GetUserByLogin finds an account by login.
-func GetUserByLogin(login string) (bool, *UserAccount, error) {
-	_, found, account, err := ResolveUserByLogin(login)
-	return found, account, err
+// GetUserByLogin finds an account and its authentication provider by login.
+func GetUserByLogin(login string) (string, *UserAccount, error) {
+	return findAccount(login, false)
 }
 
 // Helper function to find an account by ID or login across registered providers.
