@@ -33,7 +33,11 @@ func (h APIHandler) batchGetShares(w http.ResponseWriter, req *http.Request, ps 
 
 	user := security.MustGetUserFromContext(ctx.Context)
 
-	docs = service.MergeWithTeamRules(user, docs)
+	docs, err = service.MergeWithTeamRules(user, docs)
+	if err != nil {
+		h.WriteError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	h.WriteJSON(w, docs, 200)
 }

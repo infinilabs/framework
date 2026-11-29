@@ -14,11 +14,9 @@ import (
 	"infini.sh/framework/core/api"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/global"
-	"infini.sh/framework/core/orm"
 	"infini.sh/framework/core/rate"
 	"infini.sh/framework/core/security"
 	"infini.sh/framework/core/util"
-	"infini.sh/framework/modules/security/team"
 )
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -114,11 +112,6 @@ func Login(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 		Roles:    account.Roles,
 	}
 	sessionInfo.SetUserID(account.ID)
-
-	// Membership uses the verified account's ID and email.
-	if teamIDs := team.TeamIDsForUser(account.ID, account.Email); len(teamIDs) > 0 {
-		sessionInfo.Set(orm.TeamsIDKey, teamIDs)
-	}
 
 	// Create the session: generates a JWT (24h) and stores it in the session
 	// cookie. Subsequent requests are authenticated by the session_token

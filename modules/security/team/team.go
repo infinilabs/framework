@@ -3,10 +3,12 @@
  * Email: hello#infini.ltd */
 
 // Package team groups accounts by typed ID or login references.
-// Login stores the verified account's team IDs in its session for sharing checks.
+// Sharing checks query the account's current membership.
 package team
 
 import (
+	"fmt"
+
 	"infini.sh/framework/core/elastic"
 	"infini.sh/framework/core/orm"
 	"infini.sh/framework/core/security"
@@ -66,13 +68,35 @@ func List(ctx *orm.Context) ([]Team, error) {
 	return teams, nil
 }
 
+// TeamIDsForSession queries current membership using the session's account identity.
+//
+// The account backend supplies the email used by login references. Session.Login
+// can contain an alias or token, so membership uses the stored account fields.
+// Sessions without an account backend have no local team memberships.
+func TeamIDsForSession(user *security.UserSessionInfo) ([]string, error) {
+	if user == nil {
+		return nil, nil
+	}
+	backend, registered := security.GetAuthenticationProvider(user.Provider)
+	if !registered {
+		return nil, nil
+	}
+	found, account, err := backend.GetUserByID(user.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve team account: %w", err)
+	}
+	if !found {
+		return nil, nil
+	}
+	return TeamIDsForUser(account.ID, account.Email)
+}
+
 // TeamIDsForUser resolves membership from a verified account's ID and login.
 //
-// Storage errors yield no memberships and do not prevent password login.
 // Page lengths, rather than possibly approximate totals, determine completion.
-func TeamIDsForUser(userID, login string) []string {
+func TeamIDsForUser(userID, login string) ([]string, error) {
 	if !orm.IsHandlerRegistered() || (userID == "" && login == "") {
-		return nil
+		return nil, nil
 	}
 	ctx := orm.NewContext().DirectReadAccess()
 	ctx.PermissionScope(security.PermissionScopePlatform)
@@ -92,11 +116,11 @@ func TeamIDsForUser(userID, login string) []string {
 	for from := 0; ; from += pageSize {
 		res, err := orm.SearchV2(ctx, orm.NewQuery().Should(conditions...).MinimumShouldMatch(1).From(from).Size(pageSize))
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		teams, _, err := elastic.DecodeHits[Team](res)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		for _, team := range teams {
 			if _, duplicate := seen[team.ID]; duplicate {
@@ -111,7 +135,7 @@ func TeamIDsForUser(userID, login string) []string {
 			}
 		}
 		if len(teams) < pageSize {
-			return ids
+			return ids, nil
 		}
 	}
 }

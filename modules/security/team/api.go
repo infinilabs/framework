@@ -94,6 +94,7 @@ func (h *APIHandler) create(w http.ResponseWriter, req *http.Request, _ httprout
 	team.Members = members
 
 	ctx := orm.NewContextWithParent(req.Context())
+	ctx.Refresh = orm.WaitForRefresh
 	if err := orm.Create(ctx, &team); err != nil {
 		panic(err)
 	}
@@ -137,6 +138,7 @@ func (h *APIHandler) update(w http.ResponseWriter, req *http.Request, ps httprou
 	stored.Description = incoming.Description
 	stored.Members = members
 
+	ctx.Refresh = orm.WaitForRefresh
 	if err := orm.Update(ctx, &stored); err != nil {
 		panic(err)
 	}
@@ -144,10 +146,6 @@ func (h *APIHandler) update(w http.ResponseWriter, req *http.Request, ps httprou
 }
 
 // DELETE /security/teams/:id
-//
-// Note on consistency: the ORM backend may index writes with a slight
-// delay (Elasticsearch refresh interval), so a membership change is
-// visible to logins issued immediately afterwards only eventually.
 func (h *APIHandler) delete(w http.ResponseWriter, req *http.Request, ps httprouter.Params) {
 	id := ps.MustGetParameter("id")
 	team := Team{}
@@ -157,6 +155,7 @@ func (h *APIHandler) delete(w http.ResponseWriter, req *http.Request, ps httprou
 	// owner-check hook; bypass both — the route permission gates the
 	// operation
 	ctx.DirectAccess()
+	ctx.Refresh = orm.WaitForRefresh
 	if err := orm.Delete(ctx, &team); err != nil {
 		if isNotFound(err) {
 			h.WriteError(w, "team not found", http.StatusNotFound)

@@ -99,7 +99,9 @@ func TestTeamPagination(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, teams, 501)
 		} else {
-			require.Equal(t, []string{"2-0"}, TeamIDsForUser("user-id", "alice"))
+			ids, err := TeamIDsForUser("user-id", "alice")
+			require.NoError(t, err)
+			require.Equal(t, []string{"2-0"}, ids)
 		}
 		require.Equal(t, 2, calls)
 	}
@@ -123,12 +125,16 @@ func TestMembershipQuery(t *testing.T) {
 			require.JSONEq(t, identity.conditions, util.MustToJSON(query))
 			return &orm.SearchResult{Status: 200, Payload: []byte(`{"hits":{"hits":[]}}`)}, nil
 		}
-		require.Empty(t, TeamIDsForUser(identity.id, identity.login))
+		ids, err := TeamIDsForUser(identity.id, identity.login)
+		require.NoError(t, err)
+		require.Empty(t, ids)
 		require.Equal(t, 1, calls)
 	}
 	backend.search = func(*orm.Context, *orm.QueryBuilder) (*orm.SearchResult, error) {
 		t.Fatal("empty identity must not query storage")
 		return nil, nil
 	}
-	require.Empty(t, TeamIDsForUser("", ""))
+	ids, err := TeamIDsForUser("", "")
+	require.NoError(t, err)
+	require.Empty(t, ids)
 }

@@ -21,7 +21,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-package team
+package team_test
 
 import (
 	"net/http"
@@ -39,6 +39,7 @@ import (
 	"infini.sh/framework/core/security"
 	"infini.sh/framework/core/security/filters"
 	_ "infini.sh/framework/modules/security/orm_hooks"
+	"infini.sh/framework/modules/security/team"
 	"infini.sh/framework/modules/sqlite"
 )
 
@@ -58,7 +59,7 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 	}}
 	require.NoError(t, backend.Open())
 	t.Cleanup(func() { require.NoError(t, backend.Close()) })
-	require.NoError(t, backend.RegisterSchemaWithName(Team{}, "security-team"))
+	require.NoError(t, backend.RegisterSchemaWithName(team.Team{}, "security-team"))
 	orm.Register(backend.Config.DBPath, backend)
 
 	securityConfig := &global.Env().SystemConfig.WebAppConfig.Security
@@ -88,7 +89,7 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 		{name: "no update permission", status: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			original := Team{Name: "original", Members: []MemberId{{MemberKindLogin, "alice"}}}
+			original := team.Team{Name: "original", Members: []team.MemberId{{team.MemberKindLogin, "alice"}}}
 			original.ID = strings.ReplaceAll(tc.name, " ", "-")
 			original.SetOwnerID("owner")
 			require.NoError(t, orm.Create(orm.NewContext().DirectAccess(), &original))
@@ -103,7 +104,7 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 			update(response, req, httprouter.Params{{Key: "id", Value: original.ID}})
 			require.Equal(t, tc.status, response.Code, response.Body.String())
 
-			stored := Team{}
+			stored := team.Team{}
 			stored.ID = original.ID
 			exists, err := backend.Get(orm.NewContext(), &stored)
 			require.NoError(t, err)
@@ -111,7 +112,7 @@ func TestTeamUpdateAuthorization(t *testing.T) {
 			require.Equal(t, "owner", stored.GetOwnerID())
 			if tc.status == http.StatusOK {
 				require.Equal(t, "updated", stored.Name)
-				require.Equal(t, []MemberId{{MemberKindLogin, "bob"}}, stored.Members)
+				require.Equal(t, []team.MemberId{{team.MemberKindLogin, "bob"}}, stored.Members)
 
 				ctx := orm.NewContextWithParent(req.Context()).DirectReadAccess()
 				stored.Name = "unauthorized ORM update"
@@ -129,17 +130,21 @@ func TestStoredMembership(t *testing.T) {
 	backend := &sqlite.SQLiteORM{Config: sqlite.SQLiteConfig{Enabled: true, DBPath: filepath.Join(t.TempDir(), "membership.db")}}
 	require.NoError(t, backend.Open())
 	t.Cleanup(func() { require.NoError(t, backend.Close()) })
-	require.NoError(t, backend.RegisterSchemaWithName(Team{}, "security-team"))
+	require.NoError(t, backend.RegisterSchemaWithName(team.Team{}, "security-team"))
 	orm.Register(backend.Config.DBPath, backend)
-	for id, members := range map[string][]MemberId{
-		"by-id":      {{MemberKindUserID, "alice-id"}},
-		"by-login":   {{MemberKindLogin, "alice"}},
-		"wrong-kind": {{MemberKindUserID, "alice"}, {MemberKindLogin, "alice-id"}},
+	for id, members := range map[string][]team.MemberId{
+		"by-id":      {{team.MemberKindUserID, "alice-id"}},
+		"by-login":   {{team.MemberKindLogin, "alice"}},
+		"wrong-kind": {{team.MemberKindUserID, "alice"}, {team.MemberKindLogin, "alice-id"}},
 	} {
-		team := Team{Name: id, Members: members}
-		team.ID = id
-		require.NoError(t, orm.Create(orm.NewContext().DirectAccess(), &team))
+		group := team.Team{Name: id, Members: members}
+		group.ID = id
+		require.NoError(t, orm.Create(orm.NewContext().DirectAccess(), &group))
 	}
-	require.ElementsMatch(t, []string{"by-id", "by-login"}, TeamIDsForUser("alice-id", "alice"))
-	require.Empty(t, TeamIDsForUser("absent", "absent"))
+	ids, err := team.TeamIDsForUser("alice-id", "alice")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"by-id", "by-login"}, ids)
+	ids, err = team.TeamIDsForUser("absent", "absent")
+	require.NoError(t, err)
+	require.Empty(t, ids)
 }
