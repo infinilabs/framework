@@ -16,6 +16,7 @@ import (
 	"infini.sh/framework/core/orm"
 	"infini.sh/framework/core/security"
 	"infini.sh/framework/core/util"
+	"infini.sh/framework/modules/security/team"
 )
 
 // SharingService handles core sharing operations
@@ -116,7 +117,10 @@ func (s *SharingService) GetUserExplicitEffectivePermission(user *security.UserS
 	if global.Env().IsDebug {
 		log.Trace(util.ToJson(shares, true))
 	}
-	shares = s.MergeWithTeamRules(user, shares)
+	shares, err = s.MergeWithTeamRules(user, shares)
+	if err != nil {
+		return None, err
+	}
 	if global.Env().IsDebug {
 		log.Trace("after merge: ", util.ToJson(shares, true))
 	}
@@ -139,6 +143,10 @@ func (s *SharingService) GetUserExplicitEffectivePermission(user *security.UserS
 
 // BatchGetShares returns all current shares for a resource, if the user is not nil, then only filter permissions for this user only
 func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSessionInfo, req []ResourceEntity) ([]SharingRecord, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 
 	orm.WithModel(ctx, &SharingRecord{})
 	ctx.DirectReadAccess()
@@ -186,7 +194,7 @@ func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSes
 			boolQ.Parameter("minimum_should_match", 1)
 			boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-			if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+			if len(teamsID) > 0 {
 				boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 			}
 
@@ -200,7 +208,7 @@ func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSes
 
 	//directly sharing rules
 	docs := []SharingRecord{}
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &docs, builder, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &docs, builder, nil)
 	if err != nil {
 		return nil, errors.Errorf("failed to search shares: %v", err)
 	}
@@ -209,7 +217,10 @@ func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSes
 	datasourceLevelShares := map[string][]SharingRecord{} //datasource_id -> rules
 	if len(datasourceIDs) > 0 {
 		//get all rules for these datasources
-		rules, _ := s.GetResourcePermissions(user, "datasource", datasourceIDs)
+		rules, err := s.GetResourcePermissions(user, "datasource", datasourceIDs)
+		if err != nil {
+			return nil, err
+		}
 		for _, v := range rules {
 			ruleArray, ok := datasourceLevelShares[v.ResourceID]
 			if !ok {
@@ -242,7 +253,10 @@ func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSes
 				globalShareMustFilters = append(globalShareMustFilters, orm.TermQuery("resource_category_id", datasourceID))
 				globalShareMustFilters = append(globalShareMustFilters, orm.TermQuery("resource_is_folder", true))
 
-				rules, _ = GetSharingRulesV2(user, resourceType, "", p, globalShareMustFilters)
+				rules, err = GetSharingRulesV2(user, resourceType, "", p, globalShareMustFilters)
+				if err != nil {
+					return nil, err
+				}
 				inheritedPermissionRules := map[string]SharingRecord{}
 				if len(rules) > 0 {
 					// Sort by longest path first → most specific
@@ -320,67 +334,69 @@ func (s *SharingService) BatchGetShares(ctx *orm.Context, user *security.UserSes
 	return docs, nil
 }
 
-func (s *SharingService) MergeWithTeamRules(user *security.UserSessionInfo, docs []SharingRecord) []SharingRecord {
+// MergeWithTeamRules adds user rules inherited from the account's current teams.
+func (s *SharingService) MergeWithTeamRules(user *security.UserSessionInfo, docs []SharingRecord) ([]SharingRecord, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 	//handle team specific share, merge with user's share rules
 	//user based rule have higher priority than team based rule
 
 	// if user is nil, there is no user/team context to merge; return docs as-is
 	if user == nil {
-		return docs
+		return docs, nil
 	}
 	//merge with user's team level's rule
-	if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
-		if len(teamsID) > 0 {
-			//build user level map
-			users := map[string]SharingPermission{}
-			for _, doc := range docs {
-				if doc.PrincipalType == security.PrincipalTypeUser {
-					rk := fmt.Sprintf("%v_%v_%v", doc.ResourceType, doc.ResourceID, doc.PrincipalID)
-					v, ok := users[rk]
-					if ok {
-						//keep higher permission
-						if v < doc.Permission {
-							users[rk] = doc.Permission
-						}
-					} else {
+	if len(teamsID) > 0 {
+		//build user level map
+		users := map[string]SharingPermission{}
+		for _, doc := range docs {
+			if doc.PrincipalType == security.PrincipalTypeUser {
+				rk := fmt.Sprintf("%v_%v_%v", doc.ResourceType, doc.ResourceID, doc.PrincipalID)
+				v, ok := users[rk]
+				if ok {
+					//keep higher permission
+					if v < doc.Permission {
 						users[rk] = doc.Permission
 					}
+				} else {
+					users[rk] = doc.Permission
 				}
 			}
+		}
 
-			currentUserID := user.MustGetUserID()
-			//check each rule
-			for _, base := range docs {
-				//the rules are related to this user's team
-				if base.PrincipalType == security.PrincipalTypeTeam && util.ContainsAnyInArray(base.PrincipalID, teamsID) {
-					//if the user have specific rule for this resource, then skip, or add a new inherited rule for this user
-					rk := fmt.Sprintf("%v_%v_%v", base.ResourceType, base.ResourceID, currentUserID)
-					//add only if no user level rule exists
-					if _, ok := users[rk]; !ok {
-						rule := base
-						rule.PrincipalID = user.MustGetUserID()
-						rule.PrincipalType = security.PrincipalTypeUser
-						rule.Via = ViaInherit
-						rule.InheritedType = InheritedTypeTeam
-						rule.InheritedFrom = base.PrincipalID
-						rule.GrantedBy = base.PrincipalDisplayName
-						rule.ResourceIsFolder = base.ResourceIsFolder
-						rule.System = nil
-						rule.ID = "N/A"
-						docs = append(docs, rule)
-					} else {
-						log.Debug("user level rule exists, skip team level rule")
-					}
+		currentUserID := user.MustGetUserID()
+		//check each rule
+		for _, base := range docs {
+			//the rules are related to this user's team
+			if base.PrincipalType == security.PrincipalTypeTeam && util.ContainsAnyInArray(base.PrincipalID, teamsID) {
+				//if the user have specific rule for this resource, then skip, or add a new inherited rule for this user
+				rk := fmt.Sprintf("%v_%v_%v", base.ResourceType, base.ResourceID, currentUserID)
+				//add only if no user level rule exists
+				if _, ok := users[rk]; !ok {
+					rule := base
+					rule.PrincipalID = user.MustGetUserID()
+					rule.PrincipalType = security.PrincipalTypeUser
+					rule.Via = ViaInherit
+					rule.InheritedType = InheritedTypeTeam
+					rule.InheritedFrom = base.PrincipalID
+					rule.GrantedBy = base.PrincipalDisplayName
+					rule.ResourceIsFolder = base.ResourceIsFolder
+					rule.System = nil
+					rule.ID = "N/A"
+					docs = append(docs, rule)
+				} else {
+					log.Debug("user level rule exists, skip team level rule")
 				}
 			}
-
 		}
 
 		if global.Env().IsDebug {
 			log.Trace(util.ToJson(docs, true))
 		}
 	}
-	return docs
+	return docs, nil
 }
 
 type SharingResponse struct {
@@ -465,6 +481,10 @@ func (s *SharingService) getResourcePath(ctx *orm.Context, resourceType, resourc
 
 // GetInheritOrCurrentPathSharingRules
 func GetSharingRules(user *security.UserSessionInfo, resourceType string, resourceID string, resourceParentPath string, filters []*orm.Clause) ([]SharingRecord, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 	var shares []SharingRecord
 	qb := orm.NewQuery()
 	qb.Size(1000)
@@ -480,7 +500,7 @@ func GetSharingRules(user *security.UserSessionInfo, resourceType string, resour
 		boolQ.Parameter("minimum_should_match", 1)
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-		if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+		if len(teamsID) > 0 {
 			boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 		}
 
@@ -522,7 +542,7 @@ func GetSharingRules(user *security.UserSessionInfo, resourceType string, resour
 
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return shares, err
 	}
@@ -531,6 +551,10 @@ func GetSharingRules(user *security.UserSessionInfo, resourceType string, resour
 
 // only check for full path, no self path's items
 func GetSharingRulesV2(user *security.UserSessionInfo, resourceType string, resourceID string, resourceParentPath string, filters []*orm.Clause) ([]SharingRecord, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 	var shares []SharingRecord
 	qb := orm.NewQuery()
 	qb.Size(1000)
@@ -547,7 +571,7 @@ func GetSharingRulesV2(user *security.UserSessionInfo, resourceType string, reso
 		boolQ.Parameter("minimum_should_match", 1)
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-		if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+		if len(teamsID) > 0 {
 			boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 		}
 
@@ -581,7 +605,7 @@ func GetSharingRulesV2(user *security.UserSessionInfo, resourceType string, reso
 
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return shares, err
 	}
@@ -589,6 +613,10 @@ func GetSharingRulesV2(user *security.UserSessionInfo, resourceType string, reso
 }
 
 func (s *SharingService) GetCategoryObjectFromSharedObjects(user *security.UserSessionInfo, resourceType string) ([]string, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 
 	out := []string{}
 	var shares []SharingRecord
@@ -599,7 +627,7 @@ func (s *SharingService) GetCategoryObjectFromSharedObjects(user *security.UserS
 	boolQ.Parameter("minimum_should_match", 1)
 	boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-	if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+	if len(teamsID) > 0 {
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 	}
 
@@ -616,7 +644,7 @@ func (s *SharingService) GetCategoryObjectFromSharedObjects(user *security.UserS
 	orm.WithCollapseField(ctx, "resource_category_id")
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return out, err
 	}
@@ -632,6 +660,10 @@ func (s *SharingService) GetCategoryObjectFromSharedObjects(user *security.UserS
 
 // get flat level resources, no nested path hierarchy
 func (s *SharingService) GetResourceIDsByResourceTypeForUser(user *security.UserSessionInfo, resourceType string) ([]string, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 
 	userID := user.MustGetUserID()
 
@@ -644,7 +676,7 @@ func (s *SharingService) GetResourceIDsByResourceTypeForUser(user *security.User
 	boolQ.Parameter("minimum_should_match", 1)
 	boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", userID), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-	if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+	if len(teamsID) > 0 {
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 	}
 
@@ -660,7 +692,7 @@ func (s *SharingService) GetResourceIDsByResourceTypeForUser(user *security.User
 	orm.WithCollapseField(ctx, "resource_category_id")
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return out, err
 	}
@@ -756,6 +788,10 @@ func (s *SharingService) GetDirectResourceRulesByResourceCategoryAndUserID(userI
 }
 
 func (s *SharingService) GetCategoryVisibleWithChildrenSharedObjects(user *security.UserSessionInfo, resourceType, resourceID string) (SharingPermission, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return None, err
+	}
 	var shares []SharingRecord
 	qb := orm.NewQuery()
 	qb.Size(1000)
@@ -766,7 +802,7 @@ func (s *SharingService) GetCategoryVisibleWithChildrenSharedObjects(user *secur
 	boolQ.Parameter("minimum_should_match", 1)
 	boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-	if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+	if len(teamsID) > 0 {
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 	}
 
@@ -781,7 +817,7 @@ func (s *SharingService) GetCategoryVisibleWithChildrenSharedObjects(user *secur
 	orm.WithCollapseField(ctx, "resource_category_id")
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return None, err
 	}
@@ -826,6 +862,10 @@ func (s *SharingService) GetAllCategoryVisibleWithChildrenSharedObjects(userID s
 }
 
 func (s *SharingService) GetResourcePermissions(user *security.UserSessionInfo, resourceType string, resourceIDs []string) ([]SharingRecord, error) {
+	teamsID, err := team.TeamIDsForSession(user)
+	if err != nil {
+		return nil, err
+	}
 	var shares []SharingRecord
 	qb := orm.NewQuery()
 	qb.Size(1000)
@@ -838,7 +878,7 @@ func (s *SharingService) GetResourcePermissions(user *security.UserSessionInfo, 
 		boolQ.Parameter("minimum_should_match", 1)
 		boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermQuery("principal_id", user.MustGetUserID()), orm.TermQuery("principal_type", security.PrincipalTypeUser)))
 
-		if teamsID, ok := user.GetStringArray(orm.TeamsIDKey); ok {
+		if len(teamsID) > 0 {
 			boolQ.ShouldClauses = append(boolQ.ShouldClauses, orm.MustQuery(orm.TermsQuery("principal_id", teamsID), orm.TermQuery("principal_type", security.PrincipalTypeTeam)))
 		}
 
@@ -853,7 +893,7 @@ func (s *SharingService) GetResourcePermissions(user *security.UserSessionInfo, 
 
 	orm.WithModel(ctx, &SharingRecord{})
 
-	err, _ := elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
+	err, _ = elastic.SearchV2WithResultItemMapper(ctx, &shares, qb, nil)
 	if err != nil {
 		return shares, err
 	}
