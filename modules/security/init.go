@@ -82,6 +82,8 @@ func (module *Module) Setup() {
 
 	staticauth.InitAuthorization(module.cfg.Authorization.Static)
 
+	module.registerSearchAPI()
+
 	oauthSettings := util.MapStr{}
 	for k, v := range module.cfg.Authentication.OAuth {
 		if v.Enabled {
