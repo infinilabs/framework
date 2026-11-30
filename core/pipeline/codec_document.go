@@ -27,7 +27,7 @@ func (documentCodec) Decode(data []byte) (*event.Event, error) {
 	// any valid JSON object is a document — including the empty one;
 	// routing it to the plain-text branch would turn a round-trip of {}
 	// into {"message":"{}"}
-	if err := util.FromJSONBytes(data, &raw); err == nil {
+	if err := util.FromJSONBytes(data, &raw); err == nil && raw != nil {
 		e.Fields = raw
 	} else {
 		e.Fields["message"] = string(data)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"infini.sh/framework/core/event"
 	"infini.sh/framework/core/util"
 )
@@ -38,6 +39,17 @@ func TestDocumentCodec_Decode(t *testing.T) {
 	assert.Equal(t, "plain line", rec2.Fields["message"])
 	assert.Equal(t, "document", CodecHint(rec2))
 	assert.False(t, rec2.Timestamp.IsZero())
+}
+
+// TestDocumentCodec_NullRoundTrip preserves JSON null as message text through decoding and encoding.
+func TestDocumentCodec_NullRoundTrip(t *testing.T) {
+	rec, err := documentCodec{}.Decode([]byte(`null`))
+	require.NoError(t, err)
+	encoded, err := documentCodec{}.Encode(rec)
+	require.NoError(t, err)
+	var doc util.MapStr
+	require.NoError(t, util.FromJSONBytes(encoded, &doc))
+	require.Equal(t, "null", doc["message"])
 }
 
 // Encoding mirrors Event.Timestamp back into @timestamp so edits through
