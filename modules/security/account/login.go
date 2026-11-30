@@ -5,6 +5,7 @@
 package account
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -29,7 +30,8 @@ import (
 //
 // Request (JSON):  {"login": "<username or email>", "password": "<password>"}
 // Response (200):  {"access_token": "<jwt>", "expire_in": <unix>, "status": "ok"}
-// Errors:          401 (invalid credentials), 429 (rate limited), 400 (bad request)
+// Errors:          400 (bad request), 401 (authentication failed),
+//                  429 (rate limited), 500 (lookup, password hash, or session failure)
 //
 // Rate limiting: 10 attempts per minute per client IP.
 // ──────────────────────────────────────────────────────────────────────────
@@ -87,29 +89,34 @@ func Login(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 		return
 	}
 
-	// Look up the user across all registered authentication backends (static,
-	// native, etc.). GetUserByLogin iterates the providers and returns the
-	// first match.
-	exists, account, err := security.GetUserByLogin(login)
-	if err != nil || !exists || account == nil {
-		api.WriteError(w, "invalid login or password", http.StatusUnauthorized)
+	// Look up the account and its authentication provider.
+	provider, account, err := security.GetUserByLogin(login)
+	if err != nil {
+		if errors.Is(err, security.ErrUserNotFound) {
+			api.WriteError(w, "account not found", http.StatusUnauthorized)
+		} else {
+			api.WriteError(w, "account lookup failed", http.StatusInternalServerError)
+		}
 		return
 	}
 
 	// Verify the password against the stored bcrypt hash.
 	if account.Password == "" {
-		// No password set on this account — cannot log in via password.
-		api.WriteError(w, "invalid login or password", http.StatusUnauthorized)
+		api.WriteError(w, "password is not set", http.StatusUnauthorized)
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.Password), []byte(password)); err != nil {
-		api.WriteError(w, "invalid login or password", http.StatusUnauthorized)
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			api.WriteError(w, "invalid password", http.StatusUnauthorized)
+		} else {
+			api.WriteError(w, "password verification failed", http.StatusInternalServerError)
+		}
 		return
 	}
 
 	// Build the session info from the verified account.
 	sessionInfo := &security.UserSessionInfo{
-		Provider: account.Email, // the login identifier used
+		Provider: provider,
 		Login:    login,
 		Roles:    account.Roles,
 	}

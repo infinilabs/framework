@@ -29,7 +29,6 @@ import (
 	"sync"
 
 	"infini.sh/framework/core/errors"
-	"infini.sh/framework/core/orm"
 	"infini.sh/framework/core/util"
 	//log "github.com/cihub/seelog"
 )
@@ -198,9 +197,6 @@ func getPermissionKeysByUser(user *UserSessionInfo) ([]PermissionKey, error) {
 	}
 
 	ctx1 := context.Background()
-	if val, ok := user.GetStringArray(orm.TeamsIDKey); ok {
-		ctx1 = context.WithValue(ctx1, orm.TeamsIDKey, val)
-	}
 	out := []PermissionKey{}
 	hit := false
 	authorizationBackendProviders.Range(func(key, value any) bool {
