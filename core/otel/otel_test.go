@@ -24,12 +24,54 @@
 package otel
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"infini.sh/framework/core/event"
 	"infini.sh/framework/core/util"
 )
+
+func TestGatewayArraySurvivesLogRecordRoundTrip(t *testing.T) {
+	tests := []struct {
+		name     string
+		gateways interface{}
+	}{
+		{"decoded", []interface{}{map[string]interface{}{"id": "gateway-A"}}},
+		{"stamped", []util.MapStr{{"id": "gateway-A"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := &event.Event{Fields: util.MapStr{"@gateway": tt.gateways}}
+			record := FromEvent(e)
+			if reflect.TypeOf(record.Attributes["@gateway"]) != reflect.TypeOf(tt.gateways) {
+				t.Fatalf("@gateway became %T after FromEvent", record.Attributes["@gateway"])
+			}
+
+			data, err := EncodeEnvelope(record.ToEvent())
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := DecodeEnvelope(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A downstream gateway must still be able to append its stamp.
+			gateways, ok := back.Fields["@gateway"].([]interface{})
+			if !ok {
+				t.Fatalf("@gateway became %T after round trip", back.Fields["@gateway"])
+			}
+			want := []interface{}{map[string]interface{}{"id": "gateway-A"}}
+			if !reflect.DeepEqual(gateways, want) {
+				t.Fatalf("@gateway = %#v, want %#v", gateways, want)
+			}
+			back.Fields["@gateway"] = append(gateways, map[string]interface{}{"id": "gateway-B"})
+			if len(back.Fields["@gateway"].([]interface{})) != 2 {
+				t.Fatal("downstream gateway stamp was not appended")
+			}
+		})
+	}
+}
 
 func TestEventRoundTrip(t *testing.T) {
 	ts := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
