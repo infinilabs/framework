@@ -99,21 +99,49 @@ func (m MapStr) CopyFieldsTo(to MapStr, key string) error {
 	return err
 }
 
-// Clone returns a copy of the MapStr. It recursively makes copies of inner
-// maps.
+// Clone returns a copy of the MapStr. It recursively copies inner maps,
+// slices, and arrays while preserving slice and array types.
 func (m MapStr) Clone() MapStr {
-	result := MapStr{}
+	result := make(MapStr, len(m))
 
 	for k, v := range m {
-		innerMap, err := toMapStr(v)
-		if err == nil {
-			result[k] = innerMap.Clone()
-		} else {
-			result[k] = v
-		}
+		result[k] = cloneMapStrValue(v)
 	}
 
 	return result
+}
+
+func cloneMapStrValue(v interface{}) interface{} {
+	switch value := v.(type) {
+	case MapStr:
+		return value.Clone()
+	case map[string]interface{}:
+		return MapStr(value).Clone()
+	case nil:
+		return nil
+	}
+
+	// toMapStr converts sequences to indexed maps for field-path access.
+	// Cloning must retain their shape, including typed slices and arrays.
+	value := reflect.ValueOf(v)
+	var result reflect.Value
+	switch value.Kind() {
+	case reflect.Slice:
+		if value.IsNil() {
+			return v
+		}
+		result = reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+	case reflect.Array:
+		result = reflect.New(value.Type()).Elem()
+	default:
+		return v
+	}
+	for i := 0; i < value.Len(); i++ {
+		if item := cloneMapStrValue(value.Index(i).Interface()); item != nil {
+			result.Index(i).Set(reflect.ValueOf(item))
+		}
+	}
+	return result.Interface()
 }
 
 // HasKey returns true if the key exist. If an error occurs then false is

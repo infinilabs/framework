@@ -337,6 +337,62 @@ func TestClone(t *testing.T) {
 	assert.Equal(MapStr{"c31": 1, "c32": 2}, c["c3"])
 }
 
+func TestClonePreservesSequences(t *testing.T) {
+	tests := []struct {
+		name  string
+		value interface{}
+	}{
+		{"interfaces", []interface{}{MapStr{"id": "gateway-A"}, nil}},
+		{"maps", []MapStr{{"id": "gateway-A"}}},
+		{"plain maps", []map[string]interface{}{{"id": "gateway-A"}}},
+		{"strings", []string{"prod", "edge"}},
+		{"bytes", []byte{1, 2, 3}},
+		{"array", [2]MapStr{{"id": "gateway-A"}, {"id": "gateway-B"}}},
+		{"nested", []interface{}{[]MapStr{{"id": "gateway-A"}}, []int{1, 2}}},
+		{"nil slice", []interface{}(nil)},
+		{"empty slice", []interface{}{}},
+		{"empty array", [0]int{}},
+		{"nil", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := MapStr{"value": tt.value}
+			assert.Equal(t, tt.value, original.Clone()["value"])
+		})
+	}
+}
+
+func TestCloneSequenceIsolation(t *testing.T) {
+	original := MapStr{
+		"@gateway": []interface{}{map[string]interface{}{
+			"id":     "gateway-A",
+			"tags":   []string{"prod"},
+			"nested": []MapStr{{"hostname": "host-A"}},
+		}},
+		"typed": []map[string]interface{}{{"id": "gateway-A"}},
+		"array": [1]MapStr{{"id": "gateway-A"}},
+	}
+	cloned := original.Clone()
+	gateways, ok := cloned["@gateway"].([]interface{})
+	if !ok {
+		t.Fatalf("cloned @gateway has type %T, want []interface{}", cloned["@gateway"])
+	}
+	stamp := gateways[0].(MapStr)
+	stamp["id"] = "changed"
+	stamp["tags"].([]string)[0] = "changed"
+	stamp["nested"].([]MapStr)[0]["hostname"] = "changed"
+	gateways[0] = nil
+	cloned["typed"].([]map[string]interface{})[0]["id"] = "changed"
+	cloned["array"].([1]MapStr)[0]["id"] = "changed"
+
+	stampBefore := original["@gateway"].([]interface{})[0].(map[string]interface{})
+	assert.Equal(t, "gateway-A", stampBefore["id"])
+	assert.Equal(t, []string{"prod"}, stampBefore["tags"])
+	assert.Equal(t, []MapStr{{"hostname": "host-A"}}, stampBefore["nested"])
+	assert.Equal(t, "gateway-A", original["typed"].([]map[string]interface{})[0]["id"])
+	assert.Equal(t, "gateway-A", original["array"].([1]MapStr)[0]["id"])
+}
+
 func TestString(t *testing.T) {
 	type io struct {
 		Input  MapStr
