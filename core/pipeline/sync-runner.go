@@ -23,7 +23,11 @@
 
 package pipeline
 
-import "time"
+import (
+	"time"
+
+	"infini.sh/framework/core/stats"
+)
 
 func runSync(job *Job, ctx *Context) {
 
@@ -38,7 +42,12 @@ func runSync(job *Job, ctx *Context) {
 		// remaining processors of this chain must not touch it — a write
 		// here races with the receiver (e.g. a lane subscriber encoding
 		// the same record). Outside a record scope the check is inert.
+		// Same observability contract as Processors.Process: the flat
+		// counter keeps the skip rate visible, the flow trace marks the
+		// step as skipped.
 		if _, ok := CurrentRecord(ctx); ok && RecordLeft(ctx) {
+			stats.Increment("pipeline", ctx.Config.Name, "processor", task.Name(), "total_skipped")
+			ctx.AddFlowProcess("skipped")
 			break
 		}
 

@@ -70,9 +70,9 @@ import (
 //   - dropped: on the record (event.Private) — a dropped record never
 //     crosses goroutines, so the sender's later reads are safe;
 //   - delivered: on the per-record CONTEXT (DeliveredContextKey) — the
-//     context stays sender-goroutine-local, so the sink sets it before
-//     the handoff and the runner guards / hosts read it afterwards,
-//     all properly ordered.
+//     context stays sender-goroutine-local, so the sink sets it right
+//     after the first successful hand-off and the runner guards / hosts
+//     read it afterwards, all properly ordered.
 // After delivery: the chain runner stops the remaining processors of the
 // record's chain, hosts skip the record in later segments and the
 // encode-back pass (emptying its message slot), and a second sink in the
@@ -143,13 +143,18 @@ func IsDropped(rec *event.Event) bool {
 // the record pointer crosses to the receiver, and any later sender-side
 // access — even reading a marker out of event.Private — would race with
 // the receiver's writes. The context stays on the sender's goroutine, so
-// the sink sets the flag before the handoff and the runner guards and
-// hosts read it afterwards, all in happens-before order.
+// the sink sets the flag right after the first successful hand-off and
+// the runner guards and hosts read it afterwards, all in happens-before
+// order (a post-send write to a sender-local context is still ordered
+// before every later sender-side read).
 const DeliveredContextKey = "record_delivered"
 
 // MarkDelivered records that the CURRENT record's delivery has been taken
-// over by a sink (single-owner rule). MUST be called before the record is
-// handed over; delivery is terminal for this record's batch lifecycle.
+// over by a sink (single-owner rule). Sinks call it immediately after the
+// FIRST successful hand-off, before any further access to the record —
+// not before the hand-off (a pre-send set could not be taken back when
+// the send fails, and fan-out would mark the sender settled too early).
+// Delivery is terminal for this record's batch lifecycle.
 func MarkDelivered(ctx *Context) {
 	if ctx != nil {
 		ctx.Set(DeliveredContextKey, true)

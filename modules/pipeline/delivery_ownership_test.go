@@ -353,6 +353,54 @@ func TestDelivery_LaneToLaneChainProcessesDelivered(t *testing.T) {
 	}
 }
 
+// Nested for_each: the inner splitter rebinds RecordContextKey on the
+// SHARED context and its sub-chain may deliver records (context flag) —
+// both must be restored/consumed when the inner returns. The outer
+// chain's successor must run against the OUTER record, not be skipped by
+// a stale delivered flag or a leaked inner record binding (a stale flag
+// would empty the outer record's slot and lose the PROCESSED marker).
+func TestDelivery_NestedForEachTerminalStateNotLeaked(t *testing.T) {
+	sink := subscribe(t, t.Name()+"-lane")
+
+	outer := forEachWith(t, "", []interface{}{
+		util.MapStr{"for_each": util.MapStr{
+			"message_field": "items",
+			"processor": []interface{}{
+				util.MapStr{"output": util.MapStr{"lane": t.Name() + "-lane"}},
+			},
+		}},
+		util.MapStr{"test_upper": util.MapStr{}},
+	})
+
+	msgs := []queue.Message{
+		{Data: []byte(`{"payload":{"message":"x"},"timestamp":"2026-08-18T10:00:00Z"}`), Size: 1, Offset: queue.AcquireOffset(0, 1)},
+	}
+	items := []queue.Message{
+		{Data: []byte(`{"payload":{"message":"inner"},"timestamp":"2026-08-18T10:00:00Z"}`), Size: 1, Offset: queue.AcquireOffset(0, 1)},
+	}
+	ctx := &pipeline.Context{Context: t.Context()}
+	ctx.Set(param.ParaKey("messages"), msgs)
+	ctx.Set(param.ParaKey("items"), items)
+	if err := outer.Process(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// inner record delivered to the lane
+	recs := sink.wait(t, 1)
+	if got := recs[0].Fields["message"]; got != "inner" {
+		t.Fatalf("inner record must be delivered, got %v", got)
+	}
+	// outer record NOT terminal: successor ran (PROCESSED marker) and the
+	// encode-back kept the slot (neither a stale delivered flag nor a
+	// leaked inner record binding emptied it)
+	if len(msgs) != 1 || msgs[0].Data == nil {
+		t.Fatalf("outer record's slot must survive the nested delivery, msgs=%+v", msgs)
+	}
+	if !strings.Contains(string(msgs[0].Data), "PROCESSED") {
+		t.Fatalf("outer successor must run against the outer record, got %s", msgs[0].Data)
+	}
+}
+
 // captureObserver collects StepEvents for one test.
 type captureObserver struct {
 	mu     sync.Mutex

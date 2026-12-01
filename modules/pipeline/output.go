@@ -127,12 +127,13 @@ func truncate(b []byte, n int) string {
 // emitLanes: record scope only — the batch scope has no live records.
 //
 // Delivery is ownership transfer (single-owner rule, see
-// core/pipeline/record.go): MarkDelivered sets the CONTEXT flag before any
-// handoff so the channel's happens-before settles the record for the
-// receiver, and nothing on this side touches the record afterwards — the
-// chain runner stops the remaining processors of the record's chain, the
-// host's encode-back pass empties the message slot, and a second sink in
-// the same chain is skipped with a warning (fan out via lanes: [...],
+// core/pipeline/record.go): MarkDelivered sets the CONTEXT flag right
+// after the first successful hand-off (the flag is sender-local, so the
+// post-send write is still ordered before every later sender-side read),
+// and nothing on this side touches the record afterwards — the chain
+// runner stops the remaining processors of the record's chain, the host's
+// encode-back pass empties the message slot, and a second sink in the
+// same chain is skipped with a warning (fan out via lanes: [...],
 // fork via clone).
 func (p *OutputProcessor) emitLanes(ctx *pipeline.Context) error {
 	rec, ok := pipeline.CurrentRecord(ctx)

@@ -349,8 +349,13 @@ func (procs *Processors) Process(ctx *Context) error {
 		// Snapshot the flow trace: the async logger formats log params on
 		// another goroutine while AddFlowProcess below keeps appending to
 		// the same backing array — pass a copy, never the live slice.
-		flowTrace := append([]string(nil), ctx.processHistory...)
-		log.Trace("pipeline: ", ctx.Config.Name, ", start processing:", flowTrace, "->", p.Name())
+		// Debug-gated: the per-step copy sits on the hot path (every
+		// record × every processor) and must cost nothing when trace
+		// logging is off.
+		if global.Env().IsDebug {
+			flowTrace := append([]string(nil), ctx.processHistory...)
+			log.Trace("pipeline: ", ctx.Config.Name, ", start processing:", flowTrace, "->", p.Name())
+		}
 
 		ctx.AddFlowProcess(p.Name())
 		start := time.Now()
