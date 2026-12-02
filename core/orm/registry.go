@@ -2,6 +2,7 @@ package orm
 
 import (
 	"sort"
+	"sync"
 
 	log "github.com/cihub/seelog"
 	"infini.sh/framework/core/errors"
@@ -49,44 +50,48 @@ func InitSchema() error {
 	return nil
 }
 
-var handler ORM
+var (
+	registryMu sync.RWMutex
+	handler    ORM
+	adapters   map[string]ORM
+)
 
 func HasHandler() bool {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
 	return handler != nil
 }
 
 func HasAdapter(name string) bool {
-	if adapters == nil {
-		return false
-	}
+	registryMu.RLock()
+	defer registryMu.RUnlock()
 	_, ok := adapters[name]
 	return ok
 }
 
 func getHandler() ORM {
-	if handler == nil {
+	registryMu.RLock()
+	h := handler
+	registryMu.RUnlock()
+	if h == nil {
 		panic(errors.New("ORM handler is not registered"))
 	}
-	return handler
+	return h
 }
 
-var adapters map[string]ORM
-
 func Register(name string, h ORM) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
 	if adapters == nil {
 		adapters = map[string]ORM{}
 	}
-	_, ok := adapters[name]
-	if ok {
+	if _, ok := adapters[name]; ok {
 		panic(errors.Errorf("ORM handler with same name: %v already exists", name))
 	}
 
 	adapters[name] = h
-
 	handler = h
-
 	log.Debug("register ORM handler: ", name)
-
 }
 
 type Operation string
