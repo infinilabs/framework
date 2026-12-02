@@ -16,12 +16,10 @@ import (
 // depends on the elasticsearch client factory (modules/elastic/common). It will
 // move as part of the broader elasticsearch-module refactor.
 
-// LoadClustersFromORM loads dynamic clusters from the ORM backend (sqlite or
-// any non-elastic store) and registers a live client for each. Called from
-// ElasticModule.Start when RemoteConfigEnabled is false — i.e. when there's no
-// "system ES" to read the cluster index from. This is what makes clusters
-// created via the /easysearch/ API (served by modules/easysearch) usable as
-// live clients after (re)start.
+// LoadClustersFromORM loads stored clusters, resolves credentials, and registers live clients.
+//
+// Credential references are resolved through the current ORM client before
+// registration can replace it. Resolution errors are logged and registration continues.
 func LoadClustersFromORM() {
 	// Lightweight instances (e.g. agents) run without any ORM backend —
 	// getHandler() panics when none is registered, and the agent's module
@@ -44,9 +42,15 @@ func LoadClustersFromORM() {
 		return
 	}
 	for _, cfg := range clusters {
-		// ORM records persist the marshal mask, not the real credential:
-		// hydrate from the keystore before building the live client.
 		elastic.HydrateClusterSecrets(&cfg)
+		if cfg.CredentialID != "" {
+			auth, err := common.GetBasicAuth(&cfg)
+			if err != nil {
+				log.Errorf("cluster [%s] (%s): resolve credential [%s] failed: %v", cfg.ID, cfg.Name, cfg.CredentialID, err)
+			} else {
+				cfg.BasicAuth = auth
+			}
+		}
 		if _, err := common.InitElasticInstance(cfg); err != nil {
 			log.Warnf("cluster %s (%s): init failed: %v", cfg.ID, cfg.Name, err)
 		}

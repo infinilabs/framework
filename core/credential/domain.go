@@ -128,6 +128,10 @@ func decodeBasicAuth(cred *Credential) (basicAuth model.BasicAuth, err error) {
 		err = fmt.Errorf("wrong credential parameters for type [%s], expect a map", cred.Type)
 		return
 	}
+	if basicAuth.Username, ok = params["username"].(string); !ok {
+		err = fmt.Errorf("wrong credential parameters username for type [%s], expect a string", cred.Type)
+		return
+	}
 	if pwd, ok = params["password"].(string); !ok {
 		err = fmt.Errorf("wrong credential parameters password for type [%s], expect a string", cred.Type)
 		return
@@ -152,7 +156,6 @@ func decodeBasicAuth(cred *Credential) (basicAuth model.BasicAuth, err error) {
 	if err != nil {
 		return basicAuth, err
 	}
-	basicAuth.Username = params["username"].(string)
 	basicAuth.Password = ucfg.SecretString(plaintext)
 	return
 }

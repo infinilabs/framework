@@ -94,6 +94,7 @@ func RegisterInstance(cfg ElasticsearchConfig, handler API) {
 			log.Trace("cfg no change, skip init, ", oldCfg)
 			return
 		}
+		log.Warnf("overwriting configuration for already registered cluster [%s]", cfg.ID)
 	}
 
 	UpdateClient(cfg, handler)
