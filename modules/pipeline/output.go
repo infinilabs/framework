@@ -110,10 +110,22 @@ func truncate(b []byte, n int) string {
 }
 
 // emitLane: record scope only — the batch scope has no live records.
+//
+// Delivery is an ownership transfer (single-owner rule, see
+// core/pipeline/record.go): once Emit succeeds the receiver may touch the
+// record at any moment, so MarkDelivered settles the sender right after a
+// successful hand-off and nothing on this side touches the record again —
+// the chain runner stops the record's remaining processors and the host's
+// encode-back pass empties its message slot. A second sink in the same
+// chain is skipped with a warning.
 func (p *OutputProcessor) emitLane(ctx *pipeline.Context) error {
 	rec, ok := pipeline.CurrentRecord(ctx)
 	if !ok {
 		return fmt.Errorf("%s{lane:%s} requires record scope (inside for_each/lane_consumer); for disk→lane bridging use consumer{codec, output_lane}", outputName, p.laneName)
+	}
+	if pipeline.IsDelivered(ctx) {
+		log.Warnf("%s: record already delivered to a sink; skipping lane %s", outputName, p.laneName)
+		return nil
 	}
 	if p.capture(ctx, "lane", p.laneName, encodePreview(rec)) {
 		return nil
@@ -128,10 +140,15 @@ func (p *OutputProcessor) emitLane(ctx *pipeline.Context) error {
 	// pool-independent copy, or the subscriber reads a reset event
 	rec = event.DetachFromPool(rec)
 	if !p.ack {
-		return l.Emit(rec)
+		if err := l.Emit(rec); err != nil {
+			return err
+		}
+	} else {
+		r := l.EmitAck(rec)
+		pipeline.AttachAckSet(ctx).AddReceipt(r)
 	}
-	r := l.EmitAck(rec)
-	pipeline.AttachAckSet(ctx).AddReceipt(r)
+	// the receiver owns the record from here on; the flag is sender-local
+	pipeline.MarkDelivered(ctx)
 	return nil
 }
 
@@ -140,6 +157,10 @@ func (p *OutputProcessor) emitLane(ctx *pipeline.Context) error {
 // bridge, 3-level codec resolution).
 func (p *OutputProcessor) pushQueue(ctx *pipeline.Context) error {
 	if rec, ok := pipeline.CurrentRecord(ctx); ok {
+		if pipeline.IsDelivered(ctx) {
+			log.Warnf("%s: record already delivered to a sink; skipping queue %s", outputName, p.outQ.Name)
+			return nil
+		}
 		codecName := p.cfg.Codec
 		if codecName == "" {
 			codecName = pipeline.CodecHint(rec)
@@ -151,7 +172,14 @@ func (p *OutputProcessor) pushQueue(ctx *pipeline.Context) error {
 		if p.capture(ctx, "queue", p.outQ.Name, b) {
 			return nil
 		}
-		return queue.Push(p.outQ, b)
+		if err := queue.Push(p.outQ, b); err != nil {
+			return err
+		}
+		// byte-plane delivery: the queue owns the pushed bytes. Terminal
+		// like a lane hand-off — without the flag the host's encode-back
+		// would deliver the same record a second time through the batch.
+		pipeline.MarkDelivered(ctx)
+		return nil
 	}
 	obj := ctx.Get(p.cfg.MessageField)
 	msgs, ok := obj.([]queue.Message)

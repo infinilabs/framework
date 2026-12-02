@@ -307,6 +307,17 @@ func (procs *Processors) Process(ctx *Context) error {
 	}
 
 	for stepIdx, p := range procs.List {
+		// Single-owner rule: once the current record has left the batch
+		// (dropped, or delivered to a sink that now owns it), the rest of
+		// this chain must not touch it — writes here race with the
+		// receiver (e.g. a lane subscriber encoding the same record), and
+		// a second sink would double-deliver. Outside a record scope the
+		// check is inert.
+		if _, ok := CurrentRecord(ctx); ok && RecordLeft(ctx) {
+			ctx.AddFlowProcess("skipped")
+			return nil
+		}
+
 		if !ctx.ShouldContinue() {
 			if global.Env().IsDebug {
 				log.Debugf("filter [%v] not continued", p.Name())
@@ -331,7 +342,14 @@ func (procs *Processors) Process(ctx *Context) error {
 			scope = ScopeInfo{Kind: ScopeRecord}
 		}
 
-		log.Trace("pipeline: ", ctx.Config.Name, ", start processing:", ctx.processHistory, "->", p.Name())
+		// Snapshot the flow trace: the async logger formats log params on
+		// another goroutine while AddFlowProcess below keeps mutating the
+		// same backing array — pass a copy, never the live slice. Debug-
+		// gated so the per-step copy costs nothing on the hot path.
+		if global.Env().IsDebug {
+			flowTrace := append([]string(nil), ctx.processHistory...)
+			log.Trace("pipeline: ", ctx.Config.Name, ", start processing:", flowTrace, "->", p.Name())
+		}
 
 		ctx.AddFlowProcess(p.Name())
 		start := time.Now()

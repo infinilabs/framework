@@ -106,6 +106,82 @@ func IsDropped(rec *event.Event) bool {
 	return ok
 }
 
+// ── Single-owner rule ──────────────────────────────────────────────────
+// A record has exactly one owner at any moment: the host while it is in
+// the batch, the sink after delivery. Delivering a record transfers
+// ownership — pointer handoffs (lanes) included: the receiver may read and
+// even mutate (codec Encode that stamps fields) the record the moment it
+// arrives. Consequently the sender must not touch a record once it is
+// handed over — not even to READ a marker: the channel's happens-before is
+// one-directional (pre-send writes are visible to the receiver), while any
+// post-send access by the sender is unsynchronized with the receiver's
+// writes.
+//
+// Delivery state therefore lives on the per-record CONTEXT
+// (DeliveredContextKey), never on the record: the context stays
+// sender-goroutine-local, so the sink sets the flag right after the first
+// successful hand-off and the runner guards / hosts read it afterwards, all
+// in order. After delivery the chain runner stops the remaining processors
+// of the record's chain, the host skips the record in later segments and
+// the encode-back pass (emptying its message slot), and a second sink in
+// the same chain is skipped with a warning.
+//
+// Dropped state stays on the record (event.Private): a dropped record
+// never crosses goroutines, so the sender's later reads are safe.
+
+// DeliveredContextKey is the Context key carrying the CURRENT record's
+// delivery state (see the single-owner rule above).
+const DeliveredContextKey = "record_delivered"
+
+// MarkDelivered records that the CURRENT record's delivery has been taken
+// over by a sink. Sinks call it immediately after the FIRST successful
+// hand-off, before any further access to the record — not before the
+// hand-off (a pre-send set could not be taken back when the send fails).
+// Delivery is terminal for this record's batch lifecycle.
+func MarkDelivered(ctx *Context) {
+	if ctx != nil {
+		ctx.Set(DeliveredContextKey, true)
+	}
+}
+
+// IsDelivered reports the current record's delivery state (read-only;
+// runner guards between processors). Hosts that finish a record use
+// TakeDelivery instead, which also clears the flag.
+func IsDelivered(ctx *Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Peek(DeliveredContextKey)
+	b, ok2 := v.(bool)
+	return ok && ok2 && b
+}
+
+// TakeDelivery reports and clears the current record's delivery state.
+// Host-side, once per record after its sub-chain returned: the flag rides
+// contexts that outlive one record (for_each rebinds RecordContextKey on a
+// shared context), so leaving it set would leak "delivered" onto the next
+// record. When it returns true the caller must not touch the record again.
+func TakeDelivery(ctx *Context) bool {
+	if !IsDelivered(ctx) {
+		return false
+	}
+	ctx.Set(DeliveredContextKey, false)
+	return true
+}
+
+// RecordLeft reports whether the CURRENT record has left the active batch
+// — dropped, or delivered to a sink that now owns it. The mid-chain guard
+// form for chain runners: delivery state comes from the context, drop
+// state from the record. Evaluation is ordered: a delivered record
+// short-circuits before any record access.
+func RecordLeft(ctx *Context) bool {
+	if IsDelivered(ctx) {
+		return true
+	}
+	rec, ok := CurrentRecord(ctx)
+	return ok && IsDropped(rec)
+}
+
 // CurrentFailureTags returns the failure-tag list of the current record,
 // or nil when no record scope is active or the splitter did not initialize
 // a tag list (only the on_failure: tag strategy does). The canonical
