@@ -62,12 +62,24 @@ func WalkMissingAPIMethodUIRoutes(walk func(route MissingAPIMethodUIRoute)) {
 		return
 	}
 
+	// The API and UI route registries use separate locks. Hold both while
+	// taking the snapshot so a concurrently registered UI route is not
+	// mistakenly treated as missing and replaced by a proxy route.
+	uiMutex.Lock()
 	l.Lock()
 	routes := make([]MissingAPIMethodUIRoute, 0)
 	for method, handlers := range registeredAPIMethodHandler {
 		for path := range handlers {
 			if shouldSkipEmbeddedAPIRoute(method, path) {
 				continue
+			}
+			// API-to-UI mirroring must only add missing routes. Re-registering
+			// an existing UI route replaces its handler and can silently discard
+			// route-specific behavior such as RequireLogin or RequirePermission.
+			if uiHandlers := registeredUIMethodHandler[Method(method)]; uiHandlers != nil {
+				if _, exists := uiHandlers[path]; exists {
+					continue
+				}
 			}
 			var options *HandlerOptions
 			if registeredOptions, ok := apiOptions.Get(Method(method), path); ok {
@@ -83,6 +95,7 @@ func WalkMissingAPIMethodUIRoutes(walk func(route MissingAPIMethodUIRoute)) {
 		}
 	}
 	l.Unlock()
+	uiMutex.Unlock()
 
 	sort.Slice(routes, func(i, j int) bool {
 		if routes[i].Route.Method == routes[j].Route.Method {
