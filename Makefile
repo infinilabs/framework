@@ -7,6 +7,7 @@ APP_CONFIG ?= $(APP_NAME).yml
 APP_EOLDate ?= "2023-12-31T10:10:10Z"
 APP_STATIC_FOLDER ?= .public
 APP_STATIC_PACKAGE ?= public
+APP_STATIC_IGNORE ?= static.go|.DS_Store
 APP_UI_FOLDER ?= ui
 APP_PLUGIN_FOLDER ?= plugins
 APP_PLUGIN_PKG ?= $(APP_PLUGIN_FOLDER)
@@ -317,7 +318,7 @@ restore-generated-file: restore-generated-framework-info
 
 update-vfs:
 	@if [ ! -e $(VFS_PATH) ]; then (cd $(FRAMEWORK_FOLDER) && OFFLINE_BUILD=true make build-cmd && cp bin/vfs $(VFS_PATH)) fi
-	@if [ -d $(APP_STATIC_FOLDER) ]; then  echo "generate static files";(cd $(APP_STATIC_FOLDER) && $(VFS_PATH) -ignore="static.go|.DS_Store" -o static.go -pkg $(APP_STATIC_PACKAGE) . ) fi
+	@if [ -d $(APP_STATIC_FOLDER) ]; then  echo "generate static files";(cd $(APP_STATIC_FOLDER) && $(VFS_PATH) -ignore="$(APP_STATIC_IGNORE)" -o static.go -pkg $(APP_STATIC_PACKAGE) . ) fi
 
 config: init format update-vfs update-generated-file update-plugins
 	@echo "update configs"
