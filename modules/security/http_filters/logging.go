@@ -72,7 +72,9 @@ func (f *LoggingFilter) ApplyFilter(
 	next httprouter.Handle,
 ) httprouter.Handle {
 	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-		if !isAccessLogEnabled() {
+		accessLogEnabled := isAccessLogEnabled()
+		debugEnabled := global.Env().IsDebug
+		if !accessLogEnabled && !debugEnabled {
 			next(w, r, ps)
 			return
 		}
@@ -105,6 +107,12 @@ func (f *LoggingFilter) ApplyFilter(
 
 		// Step 4: After handler finishes
 		elapsed := time.Since(start)
+		if debugEnabled && recorder.statusCode == http.StatusForbidden {
+			log.Warn("HTTP 403 response: method=", r.Method,
+				", route=", pattern,
+				", path=", r.URL.Path,
+				", response=", truncate(recorder.body.String(), 2000))
+		}
 
 		// Get client IP
 		clientIP := r.RemoteAddr
@@ -131,12 +139,14 @@ func (f *LoggingFilter) ApplyFilter(
 			userAgent,
 		)
 
-		// Write to access log file with rotation
-		handler := getAccessLogHandler()
-		if handler != nil {
-			_, err := handler.Write([]byte(logLine + "\n"))
-			if err != nil {
-				log.Error("failed to write access log: ", err)
+		// Write to access log file with rotation only when explicitly enabled.
+		if accessLogEnabled {
+			handler := getAccessLogHandler()
+			if handler != nil {
+				_, err := handler.Write([]byte(logLine + "\n"))
+				if err != nil {
+					log.Error("failed to write access log: ", err)
+				}
 			}
 		}
 
@@ -170,6 +180,9 @@ func (rr *responseRecorder) WriteHeader(code int) {
 }
 
 func (rr *responseRecorder) Write(b []byte) (int, error) {
+	if rr.statusCode <= 0 {
+		rr.WriteHeader(http.StatusOK)
+	}
 	rr.body.Write(b) // Capture the response body
 	return rr.ResponseWriter.Write(b)
 }

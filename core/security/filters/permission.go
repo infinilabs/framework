@@ -12,7 +12,6 @@ import (
 	common "infini.sh/framework/core/api/common"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/errors"
-	"infini.sh/framework/core/global"
 	"infini.sh/framework/core/security"
 	"infini.sh/framework/core/util"
 )
@@ -45,6 +44,8 @@ func (f *PermissionFilter) ApplyFilter(
 
 		reqUser, err := security.GetUserFromContext(r.Context())
 		if reqUser == nil || err != nil {
+			log.Warn("UI permission check rejected unauthenticated request: method=", method,
+				", route=", pattern, ", path=", r.URL.Path, ", error=", err)
 			o := api.PrepareErrorJson("invalid login", 401)
 			f.WriteJSON(w, o, 401)
 			return
@@ -61,18 +62,38 @@ func (f *PermissionFilter) ApplyFilter(
 			reqUser.UserAssignedPermission = security.GetUserPermissions(reqUser)
 		}
 
-		if reqUser.UserAssignedPermission == nil || options.RequirePermission == nil || len(options.RequirePermission) == 0 {
-			panic("invalid permission state")
+		if reqUser.UserAssignedPermission == nil {
+			log.Warn("UI permission check failed: method=", method,
+				", route=", pattern, ", path=", r.URL.Path,
+				", user_id=", reqUser.UserID, ", login=", reqUser.Login,
+				", provider=", reqUser.Provider, ", roles=", reqUser.Roles,
+				", required_permissions=", options.RequirePermission,
+				", reason=resolved permission set is nil")
+			f.WriteErrorObject(w, errors.Errorf("permission [%v] not allowed: permission set is unavailable", options.RequirePermission), http.StatusForbidden)
+			return
 		}
 
-		if global.Env().IsDebug {
-			log.Tracef("perm key: %v", options.RequirePermission)
+		requiredIDs := security.MustRegisterPermissionByKeys(options.RequirePermission)
+		missingPermissions := make([]security.PermissionKey, 0, len(options.RequirePermission))
+		for i, permissionID := range requiredIDs {
+			if !reqUser.UserAssignedPermission.ValidateFor(permissionID) {
+				missingPermissions = append(missingPermissions, options.RequirePermission[i])
+			}
 		}
 
-		if reqUser.UserAssignedPermission.Validate(security.MustRegisterPermissionByKeys(options.RequirePermission)) {
+		if len(missingPermissions) == 0 {
 			next(w, r, ps)
-		} else {
-			f.WriteErrorObject(w, errors.Errorf("permission [%v] not allowed", options.RequirePermission), 403)
+			return
 		}
+
+		log.Warn("UI permission denied: method=", method,
+			", route=", pattern, ", path=", r.URL.Path,
+			", user_id=", reqUser.UserID, ", login=", reqUser.Login,
+			", provider=", reqUser.Provider, ", roles=", reqUser.Roles,
+			", required_permissions=", options.RequirePermission,
+			", missing_permissions=", missingPermissions,
+			", granted_permission_count=", len(reqUser.UserAssignedPermission.GetPermissionKeys()),
+			", permission_version=", reqUser.UserAssignedPermission.PermissionVersion)
+		f.WriteErrorObject(w, errors.Errorf("permission [%v] not allowed", missingPermissions), http.StatusForbidden)
 	}
 }
