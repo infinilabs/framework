@@ -256,3 +256,35 @@ func TestStopWebFallsBackToCloseWhenGracefulShutdownTimesOut(t *testing.T) {
 	close(release)
 	<-clientDone
 }
+
+func TestGetWrappedHandlerTracksRouteResponse(t *testing.T) {
+	originalFilters := uiFilters
+	uiFilters = nil
+	t.Cleanup(func() { uiFilters = originalFilters })
+
+	called := false
+	handler := RegisteredAPIHandler{Handler: func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		called = true
+		if got := w.Header().Get("X-Auth-Trace-ID"); got != "trace-test-123" {
+			t.Errorf("trace header not propagated to route handler: %q", got)
+		}
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte("handler response"))
+	}}
+
+	wrapped := getWrappedHandler(http.MethodGet, "/_trace-test", handler)
+	req := httptest.NewRequest(http.MethodGet, "/_trace-test", nil)
+	recorder := httptest.NewRecorder()
+	recorder.Header().Set("X-Auth-Trace-ID", "trace-test-123")
+	wrapped(recorder, req, nil)
+
+	if !called {
+		t.Fatal("route handler was not called")
+	}
+	if recorder.Code != http.StatusTeapot {
+		t.Fatalf("unexpected response status: got %d, want %d", recorder.Code, http.StatusTeapot)
+	}
+	if got := recorder.Body.String(); got != "handler response" {
+		t.Fatalf("unexpected response body: %q", got)
+	}
+}

@@ -41,10 +41,10 @@ func (f *PermissionFilter) ApplyFilter(
 	}
 
 	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-
+		traceID := security.AuthTraceID(r)
 		reqUser, err := security.GetUserFromContext(r.Context())
 		if reqUser == nil || err != nil {
-			log.Warn("UI permission check rejected unauthenticated request: method=", method,
+			log.Warn("auth-trace stage=framework-permission result=reject trace_id=", traceID, " method=", method,
 				", route=", pattern, ", path=", r.URL.Path, ", error=", err)
 			o := api.PrepareErrorJson("invalid login", 401)
 			f.WriteJSON(w, o, 401)
@@ -53,6 +53,7 @@ func (f *PermissionFilter) ApplyFilter(
 
 		//bypass admin
 		if reqUser.Roles != nil && util.AnyInArrayEquals(reqUser.Roles, security.RoleAdmin) {
+			log.Debug("auth-trace stage=framework-permission result=admin-bypass trace_id=", traceID, " method=", method, " route=", pattern, " user_id=", reqUser.UserID, " roles=", reqUser.Roles)
 			next(w, r, ps)
 			return
 		}
@@ -63,7 +64,7 @@ func (f *PermissionFilter) ApplyFilter(
 		}
 
 		if reqUser.UserAssignedPermission == nil {
-			log.Warn("UI permission check failed: method=", method,
+			log.Warn("auth-trace stage=framework-permission result=reject trace_id=", traceID, " method=", method,
 				", route=", pattern, ", path=", r.URL.Path,
 				", user_id=", reqUser.UserID, ", login=", reqUser.Login,
 				", provider=", reqUser.Provider, ", roles=", reqUser.Roles,
@@ -82,11 +83,12 @@ func (f *PermissionFilter) ApplyFilter(
 		}
 
 		if len(missingPermissions) == 0 {
+			log.Debug("auth-trace stage=framework-permission result=allow trace_id=", traceID, " method=", method, " route=", pattern, " user_id=", reqUser.UserID, " required_permissions=", options.RequirePermission)
 			next(w, r, ps)
 			return
 		}
 
-		log.Warn("UI permission denied: method=", method,
+		log.Warn("auth-trace stage=framework-permission result=deny trace_id=", traceID, " method=", method,
 			", route=", pattern, ", path=", r.URL.Path,
 			", user_id=", reqUser.UserID, ", login=", reqUser.Login,
 			", provider=", reqUser.Provider, ", roles=", reqUser.Roles,

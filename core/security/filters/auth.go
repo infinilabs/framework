@@ -13,7 +13,6 @@ import (
 	common "infini.sh/framework/core/api/common"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/security"
-	"infini.sh/framework/core/util"
 )
 
 func init() {
@@ -41,11 +40,22 @@ func (f *AuthFilter) ApplyFilter(
 	}
 
 	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-
+		r, traceID := security.EnsureAuthTraceID(r)
+		w.Header().Set(security.AuthTraceHeader, traceID)
 		claims, err := security.ValidateLogin(w, r)
 
 		if global.Env().IsDebug {
-			log.Debug(method, ",", pattern, ",", util.MustToJSON(claims), ",", err)
+			userID, login, provider, roles := "", "", "", []string(nil)
+			permissionCount := 0
+			if claims != nil {
+				userID, login, provider, roles = claims.UserID, claims.Login, claims.Provider, claims.Roles
+				if claims.UserAssignedPermission != nil {
+					permissionCount = len(claims.UserAssignedPermission.GetPermissionKeys())
+				}
+			}
+			log.Debug("auth-trace stage=framework-auth trace_id=", traceID, " method=", method, " route=", pattern,
+				" user_id=", userID, " login=", login, " provider=", provider, " roles=", roles,
+				" permission_count=", permissionCount, " valid=", claims != nil && claims.IsValid(), " error=", err)
 		}
 
 		if claims != nil && claims.IsValid() {
@@ -60,6 +70,9 @@ func (f *AuthFilter) ApplyFilter(
 			}
 
 			r = r.WithContext(security.AddUserToContext(r.Context(), claims))
+			if global.Env().IsDebug {
+				log.Debug("auth-trace stage=framework-context-attached trace_id=", traceID, " method=", method, " route=", pattern, " user_id=", claims.UserID, " roles=", claims.Roles)
+			}
 		}
 
 		if !options.OptionLogin {

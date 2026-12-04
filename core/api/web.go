@@ -32,6 +32,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	_ "net/http/pprof"
 	"runtime"
@@ -41,6 +42,7 @@ import (
 	"time"
 
 	log "github.com/cihub/seelog"
+	"github.com/felixge/httpsnoop"
 	"github.com/gorilla/context"
 	"golang.org/x/net/http2"
 	"infini.sh/framework/core/api/gzip"
@@ -302,6 +304,66 @@ var uiFilters []UIFilters
 func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandler) (handle httprouter.Handle) {
 
 	newHandler := handler.Handler
+	// Instrument only the actual registered route handler, not the surrounding
+	// authentication/permission filters. Framework AuthFilter places the
+	// generated request-local ID in the response header before this wrapper.
+	newHandler = func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+		traceID := w.Header().Get("X-Auth-Trace-ID")
+		if traceID == "" {
+			handler.Handler(w, r, ps)
+			return
+		}
+		started := time.Now()
+		status := http.StatusOK
+		bytesWritten := int64(0)
+		headerWritten := false
+		tracked := httpsnoop.Wrap(w, httpsnoop.Hooks{
+			WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
+				return func(code int) {
+					next(code)
+					if code < 100 || code >= 200 {
+						if !headerWritten {
+							status = code
+							headerWritten = true
+						}
+					}
+				}
+			},
+			Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
+				return func(data []byte) (int, error) {
+					n, err := next(data)
+					bytesWritten += int64(n)
+					headerWritten = true
+					return n, err
+				}
+			},
+			WriteString: func(next httpsnoop.WriteStringFunc) httpsnoop.WriteStringFunc {
+				return func(data string) (int, error) {
+					n, err := next(data)
+					bytesWritten += int64(n)
+					headerWritten = true
+					return n, err
+				}
+			},
+			ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
+				return func(src io.Reader) (int64, error) {
+					n, err := next(src)
+					bytesWritten += n
+					headerWritten = true
+					return n, err
+				}
+			},
+		})
+		log.Debug("auth-trace stage=route-handler-enter trace_id=", traceID, " method=", method, " route=", pattern, " path=", r.URL.Path)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Errorf("auth-trace stage=route-handler-exit trace_id=%s method=%s route=%s status=%d bytes=%d duration_ms=%d outcome=panic panic=%v", traceID, method, pattern, status, bytesWritten, time.Since(started).Milliseconds(), recovered)
+				panic(recovered)
+			}
+			log.Debug("auth-trace stage=route-handler-exit trace_id=", traceID, " method=", method, " route=", pattern, " status=", status, " bytes=", bytesWritten, " duration_ms=", time.Since(started).Milliseconds(), " outcome=completed")
+		}()
+		handler.Handler(tracked, r, ps)
+	}
 	if len(uiFilters) > 0 {
 		sortFilters() // Sort by priority before applying
 		for _, filter := range uiFilters {
