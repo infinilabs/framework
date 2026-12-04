@@ -27,6 +27,8 @@ func (f *AuthFilter) GetPriority() int {
 	return 200
 }
 
+func (f *AuthFilter) TraceName() string { return "framework-auth" }
+
 func (f *AuthFilter) ApplyFilter(
 	method string,
 	pattern string,
@@ -40,8 +42,7 @@ func (f *AuthFilter) ApplyFilter(
 	}
 
 	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-		r, traceID := security.EnsureAuthTraceID(r)
-		w.Header().Set(security.AuthTraceHeader, traceID)
+		traceID := security.AuthTraceID(r)
 		claims, err := security.ValidateLogin(w, r)
 
 		if global.Env().IsDebug {

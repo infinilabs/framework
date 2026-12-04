@@ -9,6 +9,7 @@ import (
 
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/config"
+	"infini.sh/framework/core/security/requesttrace"
 )
 
 func newTestBinding(t *testing.T) string {
@@ -265,8 +266,12 @@ func TestGetWrappedHandlerTracksRouteResponse(t *testing.T) {
 	called := false
 	handler := RegisteredAPIHandler{Handler: func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 		called = true
-		if got := w.Header().Get("X-Auth-Trace-ID"); got != "trace-test-123" {
-			t.Errorf("trace header not propagated to route handler: %q", got)
+		traceID := requesttrace.AuthTraceID(r)
+		if traceID == "" {
+			t.Error("request trace ID was not attached before route handler")
+		}
+		if got := w.Header().Get(requesttrace.AuthTraceHeader); got != traceID {
+			t.Errorf("trace header does not match request context: header=%q context=%q", got, traceID)
 		}
 		w.WriteHeader(http.StatusTeapot)
 		_, _ = w.Write([]byte("handler response"))
@@ -275,16 +280,113 @@ func TestGetWrappedHandlerTracksRouteResponse(t *testing.T) {
 	wrapped := getWrappedHandler(http.MethodGet, "/_trace-test", handler)
 	req := httptest.NewRequest(http.MethodGet, "/_trace-test", nil)
 	recorder := httptest.NewRecorder()
-	recorder.Header().Set("X-Auth-Trace-ID", "trace-test-123")
+	recorder.Header().Set("X-Auth-Trace-ID", "caller-supplied-id")
 	wrapped(recorder, req, nil)
 
 	if !called {
 		t.Fatal("route handler was not called")
+	}
+	if recorder.Header().Get(requesttrace.AuthTraceHeader) == "caller-supplied-id" {
+		t.Fatal("caller-supplied trace ID must not be trusted")
 	}
 	if recorder.Code != http.StatusTeapot {
 		t.Fatalf("unexpected response status: got %d, want %d", recorder.Code, http.StatusTeapot)
 	}
 	if got := recorder.Body.String(); got != "handler response" {
 		t.Fatalf("unexpected response body: %q", got)
+	}
+}
+
+type traceTestFilter struct {
+	name         string
+	priority     int
+	order        *[]string
+	shortCircuit bool
+}
+
+func (f *traceTestFilter) GetPriority() int  { return f.priority }
+func (f *traceTestFilter) TraceName() string { return f.name }
+func (f *traceTestFilter) ApplyFilter(method, pattern string, options *HandlerOptions, next httprouter.Handle) httprouter.Handle {
+	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+		*f.order = append(*f.order, f.name)
+		if f.shortCircuit {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"reason":"no permission"},"status":403}`))
+			return
+		}
+		next(w, r, ps)
+	}
+}
+
+func TestUIRequestTraceCoversFilterShortCircuit(t *testing.T) {
+	originalFilters := uiFilters
+	uiFilters = nil
+	order := []string{}
+	uiFilters = []UIFilters{
+		&traceTestFilter{name: "framework-permission", priority: 500, order: &order, shortCircuit: true},
+		&traceTestFilter{name: "console-auth", priority: 201, order: &order},
+		&traceTestFilter{name: "framework-auth", priority: 200, order: &order},
+	}
+	t.Cleanup(func() { uiFilters = originalFilters })
+
+	handlerCalled := false
+	wrapped := getWrappedHandler(http.MethodGet, "/trace-short-circuit", RegisteredAPIHandler{
+		Handler: func(http.ResponseWriter, *http.Request, httprouter.Params) {
+			handlerCalled = true
+		},
+		Options: &HandlerOptions{},
+	})
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/trace-short-circuit", nil)
+	wrapped(resp, req, nil)
+
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected short-circuit status 403, got %d", resp.Code)
+	}
+	if resp.Header().Get("X-Auth-Trace-ID") == "" {
+		t.Fatal("expected trace ID response header on filter short-circuit")
+	}
+	if handlerCalled {
+		t.Fatal("route handler must not run after permission filter short-circuit")
+	}
+	wantOrder := []string{"framework-auth", "console-auth", "framework-permission"}
+	if len(order) != len(wantOrder) {
+		t.Fatalf("unexpected filter execution order: got %v, want %v", order, wantOrder)
+	}
+	for i := range wantOrder {
+		if order[i] != wantOrder[i] {
+			t.Fatalf("unexpected filter execution order: got %v, want %v", order, wantOrder)
+		}
+	}
+}
+
+func TestHandleUIMethodReplacesExistingLiveRoute(t *testing.T) {
+	originalRouter := uiRouter
+	originalFilters := uiFilters
+	originalHandlers := registeredUIMethodHandler
+	uiRouter = httprouter.New(nil)
+	uiFilters = nil
+	registeredUIMethodHandler = nil
+	t.Cleanup(func() {
+		uiRouter = originalRouter
+		uiFilters = originalFilters
+		registeredUIMethodHandler = originalHandlers
+	})
+
+	HandleUIMethod(GET, "/_info", func(w http.ResponseWriter, _ *http.Request, _ httprouter.Params) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	HandleUIMethod(GET, "/_info", func(w http.ResponseWriter, _ *http.Request, _ httprouter.Params) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	h, _, _ := uiRouter.Lookup(http.MethodGet, "/_info")
+	if h == nil {
+		t.Fatal("expected registered live route")
+	}
+	resp := httptest.NewRecorder()
+	h(resp, httptest.NewRequest(http.MethodGet, "/_info", nil), nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected replacement handler status 200, got %d", resp.Code)
 	}
 }

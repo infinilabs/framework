@@ -51,6 +51,7 @@ import (
 	"infini.sh/framework/core/config"
 	"infini.sh/framework/core/global"
 	_ "infini.sh/framework/core/logging"
+	"infini.sh/framework/core/security/requesttrace"
 	"infini.sh/framework/core/util"
 )
 
@@ -303,16 +304,90 @@ var uiFilters []UIFilters
 
 func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandler) (handle httprouter.Handle) {
 
-	newHandler := handler.Handler
-	// Instrument only the actual registered route handler, not the surrounding
-	// authentication/permission filters. Framework AuthFilter places the
-	// generated request-local ID in the response header before this wrapper.
-	newHandler = func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-		traceID := w.Header().Get("X-Auth-Trace-ID")
-		if traceID == "" {
-			handler.Handler(w, r, ps)
-			return
+	newHandler := func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+		traceID := requesttrace.AuthTraceID(r)
+		started := time.Now()
+		status := http.StatusOK
+		headerWritten := false
+		tracked := httpsnoop.Wrap(w, httpsnoop.Hooks{
+			WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
+				return func(code int) {
+					if !headerWritten && code >= 200 {
+						status = code
+						headerWritten = true
+					}
+					next(code)
+				}
+			},
+			Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
+				return func(data []byte) (int, error) {
+					if !headerWritten {
+						headerWritten = true
+					}
+					return next(data)
+				}
+			},
+		})
+		log.Debug("auth-trace stage=route-handler-enter trace_id=", traceID, " method=", method, " route=", pattern, " path=", r.URL.Path)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Errorf("auth-trace stage=route-handler-exit trace_id=%s method=%s route=%s status=%d duration_ms=%d outcome=panic panic=%v", traceID, method, pattern, status, time.Since(started).Milliseconds(), recovered)
+				panic(recovered)
+			}
+			log.Debug("auth-trace stage=route-handler-exit trace_id=", traceID, " method=", method, " route=", pattern, " status=", status, " duration_ms=", time.Since(started).Milliseconds(), " outcome=completed")
+		}()
+		handler.Handler(tracked, r, ps)
+	}
+	if len(uiFilters) > 0 {
+		sortFilters() // Sort by priority before applying
+		for _, filter := range uiFilters {
+			filterName := uiFilterTraceName(filter)
+			previousHandler := newHandler
+			filterNext := func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+				if state, ok := r.Context().Value(uiFilterTraceStateKey{}).(*uiFilterTraceState); ok {
+					state.nextCalled = true
+				}
+				previousHandler(w, r, ps)
+			}
+			filtered := filter.ApplyFilter(method, pattern, handler.Options, filterNext)
+			newHandler = func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+				state := &uiFilterTraceState{}
+				r = r.WithContext(ctx.WithValue(r.Context(), uiFilterTraceStateKey{}, state))
+				traceID := requesttrace.AuthTraceID(r)
+				log.Debug("auth-trace stage=filter-enter trace_id=", traceID, " filter=", filterName, " method=", method, " route=", pattern)
+				filtered(w, r, ps)
+				outcome := "short-circuit"
+				if state.nextCalled {
+					outcome = "continued"
+				}
+				log.Debug("auth-trace stage=filter-exit trace_id=", traceID, " filter=", filterName, " method=", method, " route=", pattern, " outcome=", outcome)
+			}
 		}
+	}
+	return wrapUIRequestTrace(method, pattern, newHandler)
+}
+
+type uiFilterTraceStateKey struct{}
+type uiFilterTraceState struct{ nextCalled bool }
+
+// UITraceNamer optionally gives a UI filter a stable name in request traces.
+type UITraceNamer interface {
+	TraceName() string
+}
+
+func uiFilterTraceName(filter UIFilters) string {
+	if named, ok := filter.(UITraceNamer); ok {
+		return named.TraceName()
+	}
+	return fmt.Sprintf("%T", filter)
+}
+
+// wrapUIRequestTrace is the outermost route wrapper: it creates the trace ID
+// before any authentication or permission filter can short-circuit the request.
+func wrapUIRequestTrace(method, pattern string, next httprouter.Handle) httprouter.Handle {
+	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+		r, traceID := requesttrace.EnsureAuthTraceID(r)
+		w.Header().Set(requesttrace.AuthTraceHeader, traceID)
 		started := time.Now()
 		status := http.StatusOK
 		bytesWritten := int64(0)
@@ -320,20 +395,20 @@ func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandl
 		tracked := httpsnoop.Wrap(w, httpsnoop.Hooks{
 			WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
 				return func(code int) {
-					next(code)
-					if code < 100 || code >= 200 {
-						if !headerWritten {
-							status = code
-							headerWritten = true
-						}
+					if !headerWritten && code >= 200 {
+						status = code
+						headerWritten = true
 					}
+					next(code)
 				}
 			},
 			Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
 				return func(data []byte) (int, error) {
 					n, err := next(data)
 					bytesWritten += int64(n)
-					headerWritten = true
+					if !headerWritten {
+						headerWritten = true
+					}
 					return n, err
 				}
 			},
@@ -341,7 +416,9 @@ func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandl
 				return func(data string) (int, error) {
 					n, err := next(data)
 					bytesWritten += int64(n)
-					headerWritten = true
+					if !headerWritten {
+						headerWritten = true
+					}
 					return n, err
 				}
 			},
@@ -349,29 +426,27 @@ func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandl
 				return func(src io.Reader) (int64, error) {
 					n, err := next(src)
 					bytesWritten += n
-					headerWritten = true
+					if !headerWritten {
+						headerWritten = true
+					}
 					return n, err
 				}
 			},
 		})
-		log.Debug("auth-trace stage=route-handler-enter trace_id=", traceID, " method=", method, " route=", pattern, " path=", r.URL.Path)
+		log.Debug("auth-trace stage=route-request-enter trace_id=", traceID, " method=", method, " route=", pattern, " path=", r.URL.Path)
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				log.Errorf("auth-trace stage=route-handler-exit trace_id=%s method=%s route=%s status=%d bytes=%d duration_ms=%d outcome=panic panic=%v", traceID, method, pattern, status, bytesWritten, time.Since(started).Milliseconds(), recovered)
+				log.Errorf("auth-trace stage=route-request-exit trace_id=%s method=%s route=%s status=%d bytes=%d duration_ms=%d outcome=panic panic=%v", traceID, method, pattern, status, bytesWritten, time.Since(started).Milliseconds(), recovered)
 				panic(recovered)
 			}
-			log.Debug("auth-trace stage=route-handler-exit trace_id=", traceID, " method=", method, " route=", pattern, " status=", status, " bytes=", bytesWritten, " duration_ms=", time.Since(started).Milliseconds(), " outcome=completed")
+			if status >= http.StatusBadRequest {
+				log.Warn("auth-trace stage=route-request-exit trace_id=", traceID, " method=", method, " route=", pattern, " status=", status, " bytes=", bytesWritten, " duration_ms=", time.Since(started).Milliseconds())
+			} else {
+				log.Debug("auth-trace stage=route-request-exit trace_id=", traceID, " method=", method, " route=", pattern, " status=", status, " bytes=", bytesWritten, " duration_ms=", time.Since(started).Milliseconds())
+			}
 		}()
-		handler.Handler(tracked, r, ps)
+		next(tracked, r, ps)
 	}
-	if len(uiFilters) > 0 {
-		sortFilters() // Sort by priority before applying
-		for _, filter := range uiFilters {
-			//apply filter to func
-			newHandler = filter.ApplyFilter(method, pattern, handler.Options, newHandler)
-		}
-	}
-	return newHandler
 }
 
 type Interceptor interface {
@@ -556,7 +631,6 @@ func HandleUIMethod(method Method, pattern string, handler func(w http.ResponseW
 		apiOptions.Register(method, pattern, opts)
 	}
 
-	_, hadPrevious := registeredUIMethodHandler[method][pattern]
 	if !opts.Override {
 		//check previous handler
 		previous, ok := registeredUIMethodHandler[method][pattern]
@@ -582,6 +656,7 @@ func HandleUIMethod(method Method, pattern string, handler func(w http.ResponseW
 		log.Tracef("override api: [%v] [%v], priority: [%v]", method, pattern, opts.Priority)
 	}
 
+	_, hadPrevious := registeredUIMethodHandler[method][pattern]
 	myHandler := RegisteredAPIHandler{Handler: handler, Options: opts}
 	registeredUIMethodHandler[method][pattern] = myHandler
 	registerLiveUIMethodHandler(method, pattern, myHandler, hadPrevious)
@@ -600,7 +675,14 @@ func HandleUIMethod(method Method, pattern string, handler func(w http.ResponseW
 }
 
 func registerLiveUIMethodHandler(method Method, pattern string, handler RegisteredAPIHandler, alreadyRegistered bool) {
-	if uiRouter == nil || alreadyRegistered {
+	if uiRouter == nil {
+		return
+	}
+	// The live router's conflict-resolving map replaces literal method/path
+	// entries on Handle. Refresh those entries on replacement; otherwise the
+	// metadata map and live handler diverge. The tree router does not support
+	// replacing wildcard routes, so preserve its existing duplicate behavior.
+	if alreadyRegistered && strings.ContainsAny(pattern, "*:") {
 		return
 	}
 	uiRouter.Handle(string(method), pattern, getWrappedHandler(string(method), pattern, handler))

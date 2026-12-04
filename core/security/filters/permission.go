@@ -28,6 +28,8 @@ func (f *PermissionFilter) GetPriority() int {
 	return 500
 }
 
+func (f *PermissionFilter) TraceName() string { return "framework-permission" }
+
 func (f *PermissionFilter) ApplyFilter(
 	method string,
 	pattern string,
