@@ -291,6 +291,10 @@ type UIFilters interface {
 // RegisterUIFilter adds a filter to the chain (typically called during initialization)
 func RegisterUIFilter(filter UIFilters) {
 	uiFilters = append(uiFilters, filter)
+	filterName, nameSource := uiFilterTraceNameDetails(filter)
+	log.Debug("auth-trace stage=filter-register filter=", filterName,
+		" filter_type=", fmt.Sprintf("%T", filter),
+		" priority=", filter.GetPriority(), " trace_name_source=", nameSource)
 }
 
 // Sort filters by priority (ascending order)
@@ -339,9 +343,15 @@ func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandl
 		handler.Handler(tracked, r, ps)
 	}
 	if len(uiFilters) > 0 {
-		sortFilters() // Sort by priority before applying
-		for _, filter := range uiFilters {
-			filterName := uiFilterTraceName(filter)
+		sortFilters() // Wrappers are applied from high to low; execution is low to high.
+		log.Debug("auth-trace stage=filter-chain-build method=", method, " route=", pattern, " filter_count=", len(uiFilters))
+		for index, filter := range uiFilters {
+			filterName, nameSource := uiFilterTraceNameDetails(filter)
+			filterType := fmt.Sprintf("%T", filter)
+			filterPriority := filter.GetPriority()
+			log.Debug("auth-trace stage=filter-chain-item method=", method, " route=", pattern,
+				" wrapper_index=", index, " filter=", filterName, " filter_type=", filterType,
+				" priority=", filterPriority, " trace_name_source=", nameSource)
 			previousHandler := newHandler
 			filterNext := func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 				if state, ok := r.Context().Value(uiFilterTraceStateKey{}).(*uiFilterTraceState); ok {
@@ -354,13 +364,17 @@ func getWrappedHandler(method string, pattern string, handler RegisteredAPIHandl
 				state := &uiFilterTraceState{}
 				r = r.WithContext(ctx.WithValue(r.Context(), uiFilterTraceStateKey{}, state))
 				traceID := requesttrace.AuthTraceID(r)
-				log.Debug("auth-trace stage=filter-enter trace_id=", traceID, " filter=", filterName, " method=", method, " route=", pattern)
+				log.Debug("auth-trace stage=filter-enter trace_id=", traceID, " filter=", filterName,
+					" filter_type=", filterType, " priority=", filterPriority,
+					" trace_name_source=", nameSource, " method=", method, " route=", pattern)
 				filtered(w, r, ps)
 				outcome := "short-circuit"
 				if state.nextCalled {
 					outcome = "continued"
 				}
-				log.Debug("auth-trace stage=filter-exit trace_id=", traceID, " filter=", filterName, " method=", method, " route=", pattern, " outcome=", outcome)
+				log.Debug("auth-trace stage=filter-exit trace_id=", traceID, " filter=", filterName,
+					" filter_type=", filterType, " priority=", filterPriority,
+					" method=", method, " route=", pattern, " outcome=", outcome)
 			}
 		}
 	}
@@ -376,10 +390,15 @@ type UITraceNamer interface {
 }
 
 func uiFilterTraceName(filter UIFilters) string {
+	name, _ := uiFilterTraceNameDetails(filter)
+	return name
+}
+
+func uiFilterTraceNameDetails(filter UIFilters) (name, source string) {
 	if named, ok := filter.(UITraceNamer); ok {
-		return named.TraceName()
+		return named.TraceName(), "TraceName"
 	}
-	return fmt.Sprintf("%T", filter)
+	return fmt.Sprintf("%T", filter), "concrete-type-fallback"
 }
 
 // wrapUIRequestTrace is the outermost route wrapper: it creates the trace ID
