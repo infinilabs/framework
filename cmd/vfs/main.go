@@ -192,16 +192,23 @@ func main() {
 }
 
 func segment(s *bytes.Buffer) string {
-	var b bytes.Buffer
-	b64 := base64.NewEncoder(base64.StdEncoding, &b)
-	b64.Write(s.Bytes())
-	b64.Close()
-	res := "`\n"
-	chunk := make([]byte, 80)
-	for n, _ := b.Read(chunk); n > 0; n, _ = b.Read(chunk) {
-		res += string(chunk[0:n]) + "\n"
+	var encoded bytes.Buffer
+	b64 := base64.NewEncoder(base64.StdEncoding, &encoded)
+	_, _ = b64.Write(s.Bytes())
+	_ = b64.Close()
+
+	const lineWidth = 80
+	lineCount := (encoded.Len() + lineWidth - 1) / lineWidth
+	var result strings.Builder
+	result.Grow(2 + encoded.Len() + lineCount + 1)
+	result.WriteString("`\n")
+	chunk := make([]byte, lineWidth)
+	for n, _ := encoded.Read(chunk); n > 0; n, _ = encoded.Read(chunk) {
+		_, _ = result.Write(chunk[:n])
+		_ = result.WriteByte('\n')
 	}
-	return res + "`"
+	_ = result.WriteByte('`')
+	return result.String()
 }
 
 func header(packageName string, enableExports bool) ([]byte, error) {
